@@ -151,6 +151,9 @@ function isValidDate(value: string): boolean {
     !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   );
 }
+function isExactReportId(value: string): boolean {
+  return /^[A-Z]{3}-\d+$/i.test(value.trim());
+}
 
 function getIndiaDateRange(date: string): [string, string] {
   const start = new Date(`${date}T00:00:00+05:30`);
@@ -266,10 +269,30 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
 
+    // const search = (searchParams.get("search") || "").trim();
+    // const requestedDate = (searchParams.get("date") || "").trim();
+
+    // if (requestedDate && !isValidDate(requestedDate)) {
+    //   return NextResponse.json(
+    //     { error: "Invalid date. Use YYYY-MM-DD." },
+    //     { status: 400 },
+    //   );
+    // }
+
+    // const db = getDatabase();
+
+    // let dateStart: string | null = null;
+    // let dateEnd: string | null = null;
+
+    // if (requestedDate) {
+    //   [dateStart, dateEnd] = getIndiaDateRange(requestedDate);
+    // }
     const search = (searchParams.get("search") || "").trim();
     const requestedDate = (searchParams.get("date") || "").trim();
 
-    if (requestedDate && !isValidDate(requestedDate)) {
+    const exactReportId = isExactReportId(search);
+
+    if (!exactReportId && requestedDate && !isValidDate(requestedDate)) {
       return NextResponse.json(
         { error: "Invalid date. Use YYYY-MM-DD." },
         { status: 400 },
@@ -281,49 +304,95 @@ export async function GET(request: Request) {
     let dateStart: string | null = null;
     let dateEnd: string | null = null;
 
-    if (requestedDate) {
+    if (!exactReportId && requestedDate) {
       [dateStart, dateEnd] = getIndiaDateRange(requestedDate);
     }
 
     function buildOptionalFilters(includeEmployeeName: boolean): {
-      sql: string;
-      params: string[];
-    } {
-      const conditions: string[] = [];
-      const params: string[] = [];
+  sql: string;
+  params: string[];
+} {
+  const conditions: string[] = [];
+  const params: string[] = [];
 
-      if (search) {
-        const pattern = `%${search}%`;
+  if (search) {
+    if (exactReportId) {
+      // Full report ID: exact match only.
+      conditions.push("UPPER(id) = ?");
+      params.push(search.toUpperCase());
+    } else {
+      // Partial search: ID, employee name, customer name or address.
+      const searchableColumns = [
+        "id",
+        ...(includeEmployeeName ? ["employee_name"] : []),
+        "customer_name",
+        "customer_address",
+      ];
 
-        const searchableColumns = [
-          "id",
-          ...(includeEmployeeName ? ["employee_name"] : []),
-          "customer_name",
-          "customer_address",
-        ];
+      conditions.push(
+        `(${searchableColumns
+          .map((column) => `COALESCE(${column}, '') LIKE ?`)
+          .join(" OR ")})`,
+      );
 
-        conditions.push(
-          `(${searchableColumns
-            .map((column) => `COALESCE(${column}, '') LIKE ?`)
-            .join(" OR ")})`,
-        );
+      const pattern = `%${search}%`;
 
-        for (let i = 0; i < searchableColumns.length; i++) {
-          params.push(pattern);
-        }
+      for (let i = 0; i < searchableColumns.length; i++) {
+        params.push(pattern);
       }
-
-      if (dateStart && dateEnd) {
-        conditions.push("created_at >= ? AND created_at < ?");
-
-        params.push(dateStart, dateEnd);
-      }
-
-      return {
-        sql: conditions.length ? ` AND ${conditions.join(" AND ")}` : "",
-        params,
-      };
     }
+  }
+
+  // Exact report ID searches ignore the selected date.
+  if (!exactReportId && dateStart && dateEnd) {
+    conditions.push("created_at >= ? AND created_at < ?");
+    params.push(dateStart, dateEnd);
+  }
+
+  return {
+    sql: conditions.length ? ` AND ${conditions.join(" AND ")}` : "",
+    params,
+  };
+}
+    // function buildOptionalFilters(includeEmployeeName: boolean): {
+    //   sql: string;
+    //   params: string[];
+    // } {
+    //   const conditions: string[] = [];
+    //   const params: string[] = [];
+
+    //   if (search) {
+    //     const pattern = `%${search}%`;
+
+    //     const searchableColumns = [
+    //       "id",
+    //       ...(includeEmployeeName ? ["employee_name"] : []),
+    //       "customer_name",
+    //       "customer_address",
+    //     ];
+
+    //     conditions.push(
+    //       `(${searchableColumns
+    //         .map((column) => `COALESCE(${column}, '') LIKE ?`)
+    //         .join(" OR ")})`,
+    //     );
+
+    //     for (let i = 0; i < searchableColumns.length; i++) {
+    //       params.push(pattern);
+    //     }
+    //   }
+
+    //   if (dateStart && dateEnd) {
+    //     conditions.push("created_at >= ? AND created_at < ?");
+
+    //     params.push(dateStart, dateEnd);
+    //   }
+
+    //   return {
+    //     sql: conditions.length ? ` AND ${conditions.join(" AND ")}` : "",
+    //     params,
+    //   };
+    // }
 
     // ------------------------------------------------
     // ADMIN: ONLY COMPLETED CERTIFICATES

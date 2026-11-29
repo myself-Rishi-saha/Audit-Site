@@ -1,5 +1,3 @@
-
-
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { jwtVerify } from "jose";
@@ -201,6 +199,9 @@ async function getCurrentEmployee(
  * Employee: own audits, including drafts.
  * Both support date and search filters.
  */
+function isExactReportId(value: string): boolean {
+  return /^[A-Z]{3}-\d+$/i.test(value.trim());
+}
 export async function GET(request: Request) {
   try {
     const cookieStore = await cookies();
@@ -246,11 +247,22 @@ export async function GET(request: Request) {
         values.push(dateRange.start, dateRange.end);
       }
 
+      // if (searchTerm) {
+      //   conditions.push(
+      //     "(id LIKE ? OR employee_name LIKE ? OR COALESCE(customer_name, '') LIKE ?)",
+      //   );
+      //   values.push(searchPattern, searchPattern, searchPattern);
+      // }
       if (searchTerm) {
-        conditions.push(
-          "(id LIKE ? OR employee_name LIKE ? OR COALESCE(customer_name, '') LIKE ?)",
-        );
-        values.push(searchPattern, searchPattern, searchPattern);
+        if (isExactReportId(searchTerm)) {
+          conditions.push("UPPER(id) = ?");
+          values.push(searchTerm.toUpperCase());
+        } else {
+          conditions.push(
+            "(employee_name LIKE ? OR COALESCE(customer_name, '') LIKE ?)",
+          );
+          values.push(searchPattern, searchPattern);
+        }
       }
 
       const [rows] = await db.execute<AuditRow[]>(
@@ -301,16 +313,47 @@ form_data, evidence,
       const conditions = ["employee_id = ?"];
       const values: (string | number | null)[] = [employeeId];
 
+      // if (searchTerm) {
+      //   conditions.push("(id LIKE ? OR COALESCE(customer_name, '') LIKE ?)");
+      //   values.push(searchPattern, searchPattern);
+      // }
+      // if (searchTerm) {
+      //   if (isExactReportId(searchTerm)) {
+      //     conditions.push("UPPER(id) = ?");
+      //     values.push(searchTerm.toUpperCase());
+      //   } else {
+      //     conditions.push("(COALESCE(customer_name, '') LIKE ?)");
+      //     values.push(searchPattern);
+      //   }
+      // }
       if (searchTerm) {
-        conditions.push("(id LIKE ? OR COALESCE(customer_name, '') LIKE ?)");
-        values.push(searchPattern, searchPattern);
+        if (isExactReportId(searchTerm)) {
+          conditions.push("UPPER(id) = ?");
+          values.push(searchTerm.toUpperCase());
+        } else {
+          conditions.push(
+            `(id LIKE ?
+        OR employee_name LIKE ?
+        OR COALESCE(customer_name, '') LIKE ?)`,
+          );
+
+          values.push(searchPattern, searchPattern, searchPattern);
+        }
       }
 
-      if (dateRange) {
+      // if (dateRange) {
+      //   conditions.push(
+      //     "COALESCE(submitted_at, created_at) >= ?",
+      //     "COALESCE(submitted_at, created_at) < ?",
+      //   );
+      //   values.push(dateRange.start, dateRange.end);
+      // }
+      if (!isExactReportId(searchTerm) && dateRange) {
         conditions.push(
           "COALESCE(submitted_at, created_at) >= ?",
           "COALESCE(submitted_at, created_at) < ?",
         );
+
         values.push(dateRange.start, dateRange.end);
       }
 
@@ -554,13 +597,13 @@ form_data, evidence,
       throw new Error("Audit was inserted but could not be retrieved.");
     }
     await attachEvidenceFiles(connection, {
-  evidence,
-  reportType: "audit",
-  reportId: auditId,
-  uploaderRole: "auditor",
-  uploaderId: employeeId,
-  allowNewFiles: true,
-});
+      evidence,
+      reportType: "audit",
+      reportId: auditId,
+      uploaderRole: "auditor",
+      uploaderId: employeeId,
+      allowNewFiles: true,
+    });
 
     await connection.commit();
 
