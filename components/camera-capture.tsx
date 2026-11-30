@@ -22,6 +22,11 @@ interface CameraCaptureProps {
   onUse: (item: any) => void;
   onCancel: () => void;
 }
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
+const MAX_RECORDING_SIZE = 99 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 25 * 1024 * 1024;
+
+const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000;
 
 export function CameraCapture({
   mode = "photo",
@@ -42,7 +47,21 @@ export function CameraCapture({
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
 
+  const recordingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
+    null,
+  );
+  const recordingStartedAtRef = useRef<number | null>(null);
+  // const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
+  // const MAX_IMAGE_SIZE = 25 * 1024 * 1024;
+
+  // const MAX_RECORDING_DURATION_MS = 5 * 60 * 1000;
+
+  const recordingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordedSizeRef = useRef(0);
+  const sizeLimitReachedRef = useRef(false);
+  const durationLimitReachedRef = useRef(false);
   // --------------------------------------------------
   // Stop camera
   // --------------------------------------------------
@@ -59,6 +78,14 @@ export function CameraCapture({
     }
 
     setCameraReady(false);
+  }
+  function formatRecordingTime(seconds: number) {
+    const minutes = Math.floor(seconds / 60);
+    const remainingSeconds = seconds % 60;
+
+    return `${String(minutes).padStart(2, "0")}:${String(
+      remainingSeconds,
+    ).padStart(2, "0")}`;
   }
 
   // --------------------------------------------------
@@ -79,12 +106,26 @@ export function CameraCapture({
         return;
       }
 
+      // const stream = await navigator.mediaDevices.getUserMedia({
+      //   video: {
+      //     facingMode: {
+      //       ideal: "environment",
+      //     },
+      //   },
+      //   audio: mode === "video",
+      // });
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: {
-            ideal: "environment",
-          },
-        },
+        video:
+          mode === "video"
+            ? {
+                facingMode: { ideal: "environment" },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 24, max: 30 },
+              }
+            : {
+                facingMode: { ideal: "environment" },
+              },
         audio: mode === "video",
       });
 
@@ -178,8 +219,30 @@ export function CameraCapture({
 
     initializeCamera();
 
+    // return () => {
+    //   cancelled = true;
+
+    //   if (recorderRef.current?.state === "recording") {
+    //     recorderRef.current.stop();
+    //   }
+
+    //   stopCamera();
+
+    //   if (preview) {
+    //     URL.revokeObjectURL(preview);
+    //   }
+    // };
     return () => {
       cancelled = true;
+      if (recordingIntervalRef.current) {
+        clearInterval(recordingIntervalRef.current);
+        recordingIntervalRef.current = null;
+      }
+
+      if (recordingTimerRef.current) {
+        clearTimeout(recordingTimerRef.current);
+        recordingTimerRef.current = null;
+      }
 
       if (recorderRef.current?.state === "recording") {
         recorderRef.current.stop();
@@ -282,55 +345,181 @@ export function CameraCapture({
     }
 
     // Start recording
+    // if (!recording) {
+    //   try {
+    //     chunksRef.current = [];
+
+    //     let mimeType = "";
+
+    //     if (
+    //       typeof MediaRecorder !== "undefined" &&
+    //       MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
+    //     ) {
+    //       mimeType = "video/webm;codecs=vp8,opus";
+    //     } else if (
+    //       typeof MediaRecorder !== "undefined" &&
+    //       MediaRecorder.isTypeSupported("video/webm")
+    //     ) {
+    //       mimeType = "video/webm";
+    //     } else {
+    //       mimeType = "";
+    //     }
+
+    //     const recorder = mimeType
+    //       ? new MediaRecorder(streamRef.current, { mimeType })
+    //       : new MediaRecorder(streamRef.current);
+
+    //     recorderRef.current = recorder;
+
+    //     recorder.ondataavailable = (event) => {
+    //       if (event.data && event.data.size > 0) {
+    //         chunksRef.current.push(event.data);
+    //       }
+    //     };
+
+    //     recorder.onerror = (event) => {
+    //       console.error("MEDIA RECORDER ERROR:", event);
+
+    //       setRecording(false);
+    //       setError("Video recording failed.");
+    //     };
+
+    //     recorder.onstop = () => {
+    //       const finalType = recorder.mimeType || mimeType || "video/webm";
+
+    //       const capturedBlob = new Blob(chunksRef.current, {
+    //         type: finalType,
+    //       });
+
+    //       if (!capturedBlob.size) {
+    //         setError("No video was recorded.");
+    //         setRecording(false);
+    //         return;
+    //       }
+
+    //       const objectUrl = URL.createObjectURL(capturedBlob);
+
+    //       setBlob(capturedBlob);
+    //       setPreview(objectUrl);
+
+    //       setRecording(false);
+
+    //       stopCamera();
+
+    //       console.log("Video recorded:", capturedBlob.size);
+    //     };
+
+    //     recorder.start();
+
+    //     setRecording(true);
+    //     setError("");
+
+    //     console.log("Recording started");
+    //   } catch (err) {
+    //     console.error("RECORDING ERROR:", err);
+
+    //     setRecording(false);
+    //     setError("Unable to start video recording.");
+    //   }
+    // }
     if (!recording) {
       try {
-        chunksRef.current = [];
-
-        let mimeType = "";
-
-        if (
-          typeof MediaRecorder !== "undefined" &&
-          MediaRecorder.isTypeSupported("video/webm;codecs=vp8,opus")
-        ) {
-          mimeType = "video/webm;codecs=vp8,opus";
-        } else if (
-          typeof MediaRecorder !== "undefined" &&
-          MediaRecorder.isTypeSupported("video/webm")
-        ) {
-          mimeType = "video/webm";
-        } else {
-          mimeType = "";
+        if (typeof MediaRecorder === "undefined") {
+          setError("Video recording is not supported by this browser.");
+          return;
         }
+        chunksRef.current = [];
+        recordedSizeRef.current = 0;
+        sizeLimitReachedRef.current = false;
+        durationLimitReachedRef.current = false;
 
-        const recorder = mimeType
-          ? new MediaRecorder(streamRef.current, { mimeType })
-          : new MediaRecorder(streamRef.current);
+        const mimeTypes = ["video/webm;codecs=vp8,opus", "video/webm"];
+
+        const supportedMimeType = mimeTypes.find((type) =>
+          MediaRecorder.isTypeSupported(type),
+        );
+
+        const recorderOptions: MediaRecorderOptions = {
+          videoBitsPerSecond: 2_500_000,
+          audioBitsPerSecond: 128_000,
+          ...(supportedMimeType ? { mimeType: supportedMimeType } : {}),
+        };
+
+        const recorder = new MediaRecorder(streamRef.current, recorderOptions);
 
         recorderRef.current = recorder;
 
         recorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            chunksRef.current.push(event.data);
+          if (!event.data || event.data.size === 0) return;
+
+          recordedSizeRef.current += event.data.size;
+
+          if (recordedSizeRef.current > MAX_RECORDING_SIZE) {
+            // Discard the chunk that exceeds the limit.
+            recordedSizeRef.current -= event.data.size;
+            sizeLimitReachedRef.current = true;
+
+            if (recorder.state === "recording") {
+              recorder.stop();
+            }
+
+            return;
           }
+
+          chunksRef.current.push(event.data);
         };
 
+        // recorder.onerror = (event) => {
+        //   console.error("MEDIA RECORDER ERROR:", event);
+
+        //   if (recordingTimerRef.current) {
+        //     clearTimeout(recordingTimerRef.current);
+        //     recordingTimerRef.current = null;
+        //   }
+
+        //   setRecording(false);
+        //   setError("Video recording failed.");
+        // };
         recorder.onerror = (event) => {
           console.error("MEDIA RECORDER ERROR:", event);
 
+          if (recordingTimerRef.current) {
+            clearTimeout(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+          }
+
+          if (recordingIntervalRef.current) {
+            clearInterval(recordingIntervalRef.current);
+            recordingIntervalRef.current = null;
+          }
+
+          recordingStartedAtRef.current = null;
+
           setRecording(false);
           setError("Video recording failed.");
+          stopCamera();
         };
 
         recorder.onstop = () => {
-          const finalType = recorder.mimeType || mimeType || "video/webm";
+          if (recordingIntervalRef.current) {
+            clearInterval(recordingIntervalRef.current);
+            recordingIntervalRef.current = null;
+          }
+
+          recordingStartedAtRef.current = null;
+          if (recordingTimerRef.current) {
+            clearTimeout(recordingTimerRef.current);
+            recordingTimerRef.current = null;
+          }
 
           const capturedBlob = new Blob(chunksRef.current, {
-            type: finalType,
+            type: recorder.mimeType || "video/webm",
           });
 
           if (!capturedBlob.size) {
             setError("No video was recorded.");
             setRecording(false);
+            stopCamera();
             return;
           }
 
@@ -338,18 +527,52 @@ export function CameraCapture({
 
           setBlob(capturedBlob);
           setPreview(objectUrl);
-
           setRecording(false);
+
+          if (sizeLimitReachedRef.current) {
+            setError(
+              "Recording stopped at the 100 MB limit. Review your video before uploading.",
+            );
+          } else if (durationLimitReachedRef.current) {
+            setError("Maximum recording duration of 5 minutes reached.");
+          }
 
           stopCamera();
 
-          console.log("Video recorded:", capturedBlob.size);
+          console.log("Video recorded:", {
+            sizeMB: (capturedBlob.size / (1024 * 1024)).toFixed(2),
+            durationLimitReached: durationLimitReachedRef.current,
+            sizeLimitReached: sizeLimitReachedRef.current,
+            mimeType: capturedBlob.type,
+          });
         };
 
-        recorder.start();
+        // Emit chunks every second for size monitoring.
+        recorder.start(1000);
 
         setRecording(true);
         setError("");
+        setRecordingSeconds(0);
+        recordingStartedAtRef.current = Date.now();
+
+        recordingIntervalRef.current = setInterval(() => {
+          if (recordingStartedAtRef.current !== null) {
+            const elapsed = Math.floor(
+              (Date.now() - recordingStartedAtRef.current) / 1000,
+            );
+
+            setRecordingSeconds(elapsed);
+          }
+        }, 1000);
+
+        // Automatically stop after 5 minutes.
+        recordingTimerRef.current = setTimeout(() => {
+          durationLimitReachedRef.current = true;
+
+          if (recorder.state === "recording") {
+            recorder.stop();
+          }
+        }, MAX_RECORDING_DURATION_MS);
 
         console.log("Recording started");
       } catch (err) {
@@ -361,8 +584,25 @@ export function CameraCapture({
     }
 
     // Stop recording
+    // else {
+    //   try {
+    //     recorderRef.current?.stop();
+
+    //     console.log("Recording stopped");
+    //   } catch (err) {
+    //     console.error("STOP RECORDING ERROR:", err);
+
+    //     setRecording(false);
+    //     setError("Unable to stop recording.");
+    //   }
+    // }
     else {
       try {
+        if (recordingTimerRef.current) {
+          clearTimeout(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+
         recorderRef.current?.stop();
 
         console.log("Recording stopped");
@@ -380,28 +620,82 @@ export function CameraCapture({
   // --------------------------------------------------
 
   async function retake() {
-    if (recording) {
-      try {
-        recorderRef.current?.stop();
-      } catch {
-        // Ignore
-      }
-
-      setRecording(false);
-    }
-
-    if (preview) {
-      URL.revokeObjectURL(preview);
-    }
-
-    setPreview(null);
-    setBlob(null);
-    setError("");
-
-    stopCamera();
-
-    await startCamera();
+  if (recordingTimerRef.current) {
+    clearTimeout(recordingTimerRef.current);
+    recordingTimerRef.current = null;
   }
+
+  if (recordingIntervalRef.current) {
+    clearInterval(recordingIntervalRef.current);
+    recordingIntervalRef.current = null;
+  }
+
+  recordingStartedAtRef.current = null;
+
+  const recorder = recorderRef.current;
+
+  if (recorder && recorder.state !== "inactive") {
+    recorder.ondataavailable = null;
+    recorder.onstop = null;
+    recorder.onerror = null;
+
+    try {
+      recorder.stop();
+    } catch {
+      // Ignore recorder cleanup errors.
+    }
+  }
+
+  recorderRef.current = null;
+
+  setRecording(false);
+  setRecordingSeconds(0);
+
+  if (preview) {
+    URL.revokeObjectURL(preview);
+  }
+
+  setPreview(null);
+  setBlob(null);
+  setError("");
+
+  stopCamera();
+
+  await startCamera();
+}
+  // async function retake() {
+  //   if (recording) {
+  //     try {
+  //       recorderRef.current?.stop();
+  //     } catch {
+  //       // Ignore
+  //     }
+
+  //     setRecording(false);
+  //   }
+  //   if (recordingTimerRef.current) {
+  //     clearTimeout(recordingTimerRef.current);
+  //     recordingTimerRef.current = null;
+  //   }
+
+  //   if (preview) {
+  //     URL.revokeObjectURL(preview);
+  //   }
+  //   if (recordingIntervalRef.current) {
+  //     clearInterval(recordingIntervalRef.current);
+  //     recordingIntervalRef.current = null;
+  //   }
+
+  //   recordingStartedAtRef.current = null;
+
+  //   setPreview(null);
+  //   setBlob(null);
+  //   setError("");
+
+  //   stopCamera();
+
+  //   await startCamera();
+  // }
 
   // --------------------------------------------------
   // Upload captured media
@@ -410,6 +704,16 @@ export function CameraCapture({
   async function useMedia() {
     if (!blob) {
       setError("No media is available.");
+      return;
+    }
+    const maxSize = mode === "video" ? MAX_VIDEO_SIZE : MAX_IMAGE_SIZE;
+
+    if (blob.size > maxSize) {
+      setError(
+        mode === "video"
+          ? "Video exceeds the 100 MB limit."
+          : "Image exceeds the 25 MB limit.",
+      );
       return;
     }
 
@@ -568,14 +872,54 @@ export function CameraCapture({
   // Cancel
   // --------------------------------------------------
 
+  // function handleCancel() {
+  //   if (recording) {
+  //     try {
+  //       recorderRef.current?.stop();
+  //     } catch {
+  //       // Ignore
+  //     }
+  //   }
+  //   if (recordingTimerRef.current) {
+  //     clearTimeout(recordingTimerRef.current);
+  //     recordingTimerRef.current = null;
+  //   }
+
+  //   stopCamera();
+
+  //   if (preview) {
+  //     URL.revokeObjectURL(preview);
+  //   }
+
+  //   onCancel();
+  // }
   function handleCancel() {
-    if (recording) {
+    if (recordingTimerRef.current) {
+      clearTimeout(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+
+    const recorder = recorderRef.current;
+
+    if (recorder && recorder.state !== "inactive") {
+      // Discard the recording when cancelling.
+      recorder.ondataavailable = null;
+      recorder.onstop = null;
+      recorder.onerror = null;
+      if (recordingIntervalRef.current) {
+        clearInterval(recordingIntervalRef.current);
+        recordingIntervalRef.current = null;
+      }
+
+      recordingStartedAtRef.current = null;
       try {
-        recorderRef.current?.stop();
+        recorder.stop();
       } catch {
-        // Ignore
+        // Ignore recorder cleanup errors.
       }
     }
+
+    recorderRef.current = null;
 
     stopCamera();
 
@@ -722,7 +1066,7 @@ export function CameraCapture({
                     {mode === "photo"
                       ? "Ready to capture"
                       : recording
-                        ? "Recording..."
+                        ? `Recording ${formatRecordingTime(recordingSeconds)}`
                         : "Ready to record"}
                   </span>
                 )}
@@ -756,10 +1100,22 @@ export function CameraCapture({
                 )}
 
                 {/* RECORDING */}
-                {recording && (
+                {/* {recording && (
                   <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-red-600 px-3 py-1.5 text-xs font-semibold text-white shadow-lg">
                     <span className="size-2 animate-pulse rounded-full bg-white" />
                     RECORDING
+                  </div>
+                )} */}
+                {/* RECORDING TIMER */}
+                {recording && (
+                  <div className="absolute left-3 top-3 flex items-center gap-2 rounded-full bg-red-600 px-3 py-1.5 text-sm font-semibold text-white shadow-lg">
+                    <span className="size-2 animate-pulse rounded-full bg-white" />
+
+                    {formatRecordingTime(recordingSeconds)}
+
+                    <span className="text-xs font-medium text-white/80">
+                      / 05:00
+                    </span>
                   </div>
                 )}
               </div>

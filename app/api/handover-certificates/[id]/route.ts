@@ -840,9 +840,10 @@ import type {
   ResultSetHeader,
   PoolConnection,
 } from "mysql2/promise";
-
+import { unlink } from "node:fs/promises";
+import path from "node:path";
 import { getDatabase } from "@/lib/db";
-import { attachEvidenceFiles } from "@/lib/report-files";
+import { attachEvidenceFiles,collectLocalEvidenceFileIds } from "@/lib/report-files";
 
 const EMPLOYEE_COOKIE = "auditdesk_session";
 const ADMIN_COOKIE = "auditdesk_admin_session";
@@ -850,7 +851,10 @@ const ADMIN_COOKIE = "auditdesk_admin_session";
 type RouteContext = {
   params: Promise<{ id: string }>;
 };
-
+interface AttachedFileRow extends RowDataPacket {
+  id: string;
+  storage_name: string;
+}
 type AccessContext =
   | { role: "admin" }
   | { role: "auditor"; employeeId: string }
@@ -874,6 +878,10 @@ type HandoverCertificateRow = RowDataPacket & {
   created_at: string | Date;
   updated_at: string | Date;
   submitted_at: string | Date | null;
+};
+type RemovedEvidenceFileRow = RowDataPacket & {
+  id: string;
+  storage_name: string;
 };
 
 // ----------------------------------------------------
@@ -1256,12 +1264,242 @@ export async function GET(
 // status are preserved.
 // ----------------------------------------------------
 
+// export async function PUT(
+//   request: Request,
+//   { params }: RouteContext,
+// ) {
+//   let connection: PoolConnection | null = null;
+//   let transactionStarted = false;
+
+//   try {
+//     const { id } = await params;
+
+//     const access = await getAccessContext();
+
+//     if ("error" in access) {
+//       return access.error;
+//     }
+
+//     // -----------------------------------------------
+//     // REQUEST BODY
+//     // -----------------------------------------------
+
+//     let body: Record<string, unknown>;
+
+//     try {
+//       const parsed: unknown = await request.json();
+
+//       if (
+//         !parsed ||
+//         typeof parsed !== "object" ||
+//         Array.isArray(parsed)
+//       ) {
+//         return NextResponse.json(
+//           { error: "Request body must be a JSON object." },
+//           { status: 400 },
+//         );
+//       }
+
+//       body = parsed as Record<string, unknown>;
+//     } catch {
+//       return NextResponse.json(
+//         { error: "Invalid JSON request body." },
+//         { status: 400 },
+//       );
+//     }
+
+//     // -----------------------------------------------
+//     // DATABASE TRANSACTION
+//     // -----------------------------------------------
+
+//     const db = getDatabase();
+
+//     connection = await db.getConnection();
+
+//     await connection.beginTransaction();
+//     transactionStarted = true;
+
+//     // Lock the certificate to prevent concurrent updates.
+//     const [rows] =
+//       await connection.execute<HandoverCertificateRow[]>(
+//         `${CERTIFICATE_SELECT}
+//          WHERE id = ?
+//          LIMIT 1
+//          FOR UPDATE`,
+//         [id],
+//       );
+
+//     const existing = rows[0];
+
+//     if (!existing) {
+//       await connection.rollback();
+//       transactionStarted = false;
+
+//       return NextResponse.json(
+//         { error: "Handover Certificate not found." },
+//         { status: 404 },
+//       );
+//     }
+
+//     // -----------------------------------------------
+//     // ACCESS VALIDATION
+//     // -----------------------------------------------
+
+//     if (
+//       access.role === "auditor" &&
+//       String(existing.employee_id) !== access.employeeId
+//     ) {
+//       await connection.rollback();
+//       transactionStarted = false;
+
+//       return NextResponse.json(
+//         {
+//           error:
+//             "You cannot edit another employee's handover certificate.",
+//         },
+//         { status: 403 },
+//       );
+//     }
+
+//     const existingStatus = String(
+//       existing.status,
+//     ).toUpperCase();
+
+//     if (
+//       access.role === "auditor" &&
+//       existingStatus !== "DRAFT"
+//     ) {
+//       await connection.rollback();
+//       transactionStarted = false;
+
+//       return NextResponse.json(
+//         {
+//           error:
+//             "Only draft handover certificates can be edited by employees.",
+//         },
+//         { status: 403 },
+//       );
+//     }
+
+//     // -----------------------------------------------
+//     // PRESERVE OMITTED DATA
+//     // -----------------------------------------------
+
+//     const formData =
+//       body.formData === undefined
+//         ? parseObject(existing.form_data)
+//         : parseObject(body.formData);
+
+//     const evidence =
+//       body.evidence === undefined
+//         ? parseObject(existing.evidence)
+//         : parseObject(body.evidence);
+
+//     const signatures =
+//       body.signatures === undefined
+//         ? parseObject(existing.signatures)
+//         : parseObject(body.signatures);
+
+//     // -----------------------------------------------
+//     // ATTACH LOCAL EVIDENCE FILES
+//     // -----------------------------------------------
+
+//     await attachEvidenceFiles(connection, {
+//       evidence,
+//       reportType: "handover",
+//       reportId: id,
+//       uploaderRole: access.role,
+//       uploaderId:
+//         access.role === "admin"
+//           ? "ADMIN"
+//           : access.employeeId,
+//       allowNewFiles: existingStatus === "DRAFT",
+//     });
+
+//     // -----------------------------------------------
+//     // UPDATE CERTIFICATE
+//     // -----------------------------------------------
+
+//     await connection.execute<ResultSetHeader>(
+//       `UPDATE handover_certificates
+//        SET
+//          form_data = ?,
+//          evidence = ?,
+//          signatures = ?,
+//          updated_at = UTC_TIMESTAMP(3)
+//        WHERE id = ?`,
+//       [
+//         JSON.stringify(formData),
+//         JSON.stringify(evidence),
+//         JSON.stringify(signatures),
+//         id,
+//       ],
+//     );
+
+//     // -----------------------------------------------
+//     // READ UPDATED CERTIFICATE
+//     // -----------------------------------------------
+
+//     const [updatedRows] =
+//       await connection.execute<HandoverCertificateRow[]>(
+//         `${CERTIFICATE_SELECT}
+//          WHERE id = ?
+//          LIMIT 1`,
+//         [id],
+//       );
+
+//     if (!updatedRows[0]) {
+//       throw new Error(
+//         "Updated handover certificate could not be retrieved.",
+//       );
+//     }
+
+//     // -----------------------------------------------
+//     // COMMIT
+//     // -----------------------------------------------
+
+//     await connection.commit();
+//     transactionStarted = false;
+
+//     return NextResponse.json(
+//       mapHandoverCertificate(updatedRows[0]),
+//     );
+//   } catch (error) {
+//     console.error(
+//       "Update handover certificate error:",
+//       error,
+//     );
+
+//     return NextResponse.json(
+//       { error: "Failed to update handover certificate." },
+//       { status: 500 },
+//     );
+//   } finally {
+//     if (connection) {
+//       try {
+//         if (transactionStarted) {
+//           await connection.rollback();
+//         }
+//       } catch (rollbackError) {
+//         console.error(
+//           "Handover Certificate rollback error:",
+//           rollbackError,
+//         );
+//       } finally {
+//         connection.release();
+//       }
+//     }
+//   }
+// }
+
 export async function PUT(
   request: Request,
   { params }: RouteContext,
 ) {
-  let connection: PoolConnection | null = null;
+  let connection: PoolConnection | undefined;
   let transactionStarted = false;
+
+  let removedEvidenceFiles: RemovedEvidenceFileRow[] = [];
 
   try {
     const { id } = await params;
@@ -1311,7 +1549,7 @@ export async function PUT(
     await connection.beginTransaction();
     transactionStarted = true;
 
-    // Lock the certificate to prevent concurrent updates.
+    // Lock certificate to prevent concurrent updates.
     const [rows] =
       await connection.execute<HandoverCertificateRow[]>(
         `${CERTIFICATE_SELECT}
@@ -1393,7 +1631,29 @@ export async function PUT(
         : parseObject(body.signatures);
 
     // -----------------------------------------------
-    // ATTACH LOCAL EVIDENCE FILES
+    // FIND PREVIOUSLY ATTACHED LOCAL EVIDENCE FILES
+    // -----------------------------------------------
+
+    const [previousFiles] =
+      await connection.execute<RemovedEvidenceFileRow[]>(
+        `SELECT id, storage_name
+         FROM report_files
+         WHERE report_type = 'handover'
+           AND report_id = ?
+           AND status = 'ATTACHED'
+         FOR UPDATE`,
+        [id],
+      );
+
+    // -----------------------------------------------
+    // COLLECT SUBMITTED EVIDENCE FILE IDS
+    // -----------------------------------------------
+
+    const submittedFileIds =
+      collectLocalEvidenceFileIds(evidence);
+
+    // -----------------------------------------------
+    // ATTACH NEW EVIDENCE FILES
     // -----------------------------------------------
 
     await attachEvidenceFiles(connection, {
@@ -1407,6 +1667,19 @@ export async function PUT(
           : access.employeeId,
       allowNewFiles: existingStatus === "DRAFT",
     });
+
+    // -----------------------------------------------
+    // IDENTIFY REMOVED EVIDENCE FILES
+    // -----------------------------------------------
+
+    removedEvidenceFiles = previousFiles.filter(
+      (file) =>
+        !submittedFileIds.has(file.id.toLowerCase()),
+    );
+
+    console.log(
+      `[Handover Certificate] Certificate ${id}: found ${removedEvidenceFiles.length} removed evidence file(s).`,
+    );
 
     // -----------------------------------------------
     // UPDATE CERTIFICATE
@@ -1446,17 +1719,166 @@ export async function PUT(
       );
     }
 
+    const updatedCertificate = mapHandoverCertificate(
+      updatedRows[0],
+    );
+
     // -----------------------------------------------
-    // COMMIT
+    // COMMIT TRANSACTION
     // -----------------------------------------------
 
     await connection.commit();
     transactionStarted = false;
 
-    return NextResponse.json(
-      mapHandoverCertificate(updatedRows[0]),
+    console.log(
+      `[Handover Certificate] Certificate ${id} updated successfully.`,
     );
+
+    // Release connection before filesystem cleanup.
+    connection.release();
+    connection = undefined;
+
+    // -----------------------------------------------
+    // CLEAN UP REMOVED EVIDENCE FILES
+    // -----------------------------------------------
+
+    let deletedFiles = 0;
+    let cleanupPending = 0;
+
+    const uploadDir = process.env.UPLOAD_DIR;
+
+    if (!uploadDir || !path.isAbsolute(uploadDir)) {
+      console.error(
+        "[Handover Certificate] UPLOAD_DIR is missing or is not an absolute path.",
+      );
+
+      cleanupPending = removedEvidenceFiles.length;
+    } else {
+      const resolvedUploadDir = path.resolve(uploadDir);
+
+      for (const file of removedEvidenceFiles) {
+        const fileName = file.storage_name;
+
+        console.log(
+          `[Handover Certificate] Processing removed file: ${fileName} (ID: ${file.id}).`,
+        );
+
+        try {
+          // Validate storage filename.
+          if (
+            !fileName ||
+            fileName !== path.basename(fileName) ||
+            fileName === "." ||
+            fileName === ".."
+          ) {
+            throw new Error(
+              `Invalid storage filename for report file ${file.id}`,
+            );
+          }
+
+          const filePath = path.resolve(
+            resolvedUploadDir,
+            fileName,
+          );
+
+          // Only allow files directly inside UPLOAD_DIR.
+          if (path.dirname(filePath) !== resolvedUploadDir) {
+            throw new Error(
+              `Invalid storage path for report file ${file.id}`,
+            );
+          }
+
+          let physicalFileDeleted = false;
+
+          try {
+            await unlink(filePath);
+            physicalFileDeleted = true;
+
+            console.log(
+              `[Handover Certificate] Physical file deleted: ${fileName}.`,
+            );
+          } catch (error) {
+            const isMissingFile =
+              error instanceof Error &&
+              (error as NodeJS.ErrnoException).code === "ENOENT";
+
+            if (!isMissingFile) {
+              throw error;
+            }
+
+            console.warn(
+              `[Handover Certificate] Physical file already missing: ${fileName}.`,
+            );
+          }
+
+          // Delete metadata only after physical file is gone.
+          const [metadataResult] =
+            await db.execute<ResultSetHeader>(
+              `DELETE FROM report_files
+               WHERE id = ?
+                 AND report_type = 'handover'
+                 AND report_id = ?
+                 AND status = 'ATTACHED'`,
+              [file.id, id],
+            );
+
+          if (metadataResult.affectedRows > 0) {
+            deletedFiles++;
+
+            console.log(
+              `[Handover Certificate] Metadata deleted for: ${fileName}.`,
+            );
+          } else {
+            cleanupPending++;
+
+            console.warn(
+              `[Handover Certificate] Metadata row was not deleted for: ${fileName}.`,
+            );
+          }
+
+          if (!physicalFileDeleted) {
+            console.log(
+              `[Handover Certificate] Missing physical file handled successfully: ${fileName}.`,
+            );
+          }
+        } catch (error) {
+          cleanupPending++;
+
+          console.error(
+            `[Handover Certificate] Failed to clean up removed file: ${fileName} (ID: ${file.id}).`,
+            error,
+          );
+        }
+      }
+    }
+
+    console.log(
+      `[Handover Certificate] Evidence cleanup completed for ${id}. Metadata rows deleted: ${deletedFiles}, pending cleanup: ${cleanupPending}.`,
+    );
+
+    // -----------------------------------------------
+    // RESPONSE
+    // -----------------------------------------------
+
+    return NextResponse.json({
+      ...updatedCertificate,
+      evidenceCleanup: {
+        deleted: deletedFiles,
+        pending: cleanupPending,
+      },
+    });
   } catch (error) {
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error(
+          "Handover Certificate update rollback error:",
+          rollbackError,
+        );
+      }
+    }
+
     console.error(
       "Update handover certificate error:",
       error,
@@ -1467,22 +1889,10 @@ export async function PUT(
       { status: 500 },
     );
   } finally {
-    if (connection) {
-      try {
-        if (transactionStarted) {
-          await connection.rollback();
-        }
-      } catch (rollbackError) {
-        console.error(
-          "Handover Certificate rollback error:",
-          rollbackError,
-        );
-      } finally {
-        connection.release();
-      }
-    }
+    connection?.release();
   }
 }
+
 
 // ----------------------------------------------------
 // DELETE /api/handover-certificates/[id]
@@ -1492,22 +1902,133 @@ export async function PUT(
 // Admins may delete any draft.
 // ----------------------------------------------------
 
-export async function DELETE(
-  _request: Request,
-  { params }: RouteContext,
-) {
+// export async function DELETE(
+//   _request: Request,
+//   { params }: RouteContext,
+// ) {
+//   try {
+//     const { id } = await params;
+
+//     const access = await getAccessContext();
+
+//     if ("error" in access) {
+//       return access.error;
+//     }
+
+//     const db = getDatabase();
+
+//     const [rows] = await db.execute<
+//       (RowDataPacket & {
+//         id: string;
+//         employee_id: string;
+//         status: string;
+//       })[]
+//     >(
+//       `SELECT id, employee_id, status
+//        FROM handover_certificates
+//        WHERE id = ?
+//        LIMIT 1`,
+//       [id],
+//     );
+
+//     const certificate = rows[0];
+
+//     if (!certificate) {
+//       return NextResponse.json(
+//         { error: "Handover Certificate not found." },
+//         { status: 404 },
+//       );
+//     }
+
+//     if (
+//       access.role === "auditor" &&
+//       String(certificate.employee_id) !== access.employeeId
+//     ) {
+//       return NextResponse.json(
+//         {
+//           error:
+//             "You cannot delete another employee's handover certificate.",
+//         },
+//         { status: 403 },
+//       );
+//     }
+
+//     if (
+//       String(certificate.status).toUpperCase() !== "DRAFT"
+//     ) {
+//       return NextResponse.json(
+//         {
+//           error:
+//             "Only draft handover certificates can be deleted.",
+//         },
+//         { status: 403 },
+//       );
+//     }
+
+//     const [result] =
+//       await db.execute<ResultSetHeader>(
+//         `DELETE FROM handover_certificates
+//          WHERE id = ?
+//            AND UPPER(status) = 'DRAFT'
+//            AND (
+//              ? = 1
+//              OR employee_id = ?
+//            )`,
+//         [
+//           id,
+//           access.role === "admin" ? 1 : 0,
+//           access.role === "auditor"
+//             ? access.employeeId
+//             : "",
+//         ],
+//       );
+
+//     if (result.affectedRows === 0) {
+//       return NextResponse.json(
+//         {
+//           error:
+//             "Draft handover certificate could not be deleted.",
+//         },
+//         { status: 409 },
+//       );
+//     }
+
+//     return NextResponse.json({
+//       success: true,
+//       message:
+//         "Draft handover certificate deleted successfully.",
+//     });
+//   } catch (error) {
+//     console.error(
+//       "Delete handover certificate error:",
+//       error,
+//     );
+
+//     return NextResponse.json(
+//       { error: "Failed to delete handover certificate." },
+//       { status: 500 },
+//     );
+//   }
+// }
+
+export async function DELETE(_request: Request, { params }: RouteContext) {
+  let connection: PoolConnection | undefined;
+  let transactionStarted = false;
+
   try {
     const { id } = await params;
-
     const access = await getAccessContext();
 
-    if ("error" in access) {
-      return access.error;
-    }
+    if ("error" in access) return access.error;
 
     const db = getDatabase();
+    connection = await db.getConnection();
 
-    const [rows] = await db.execute<
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    // Lock the certificate so it cannot be changed or deleted concurrently.
+    const [rows] = await connection.execute<
       (RowDataPacket & {
         id: string;
         employee_id: string;
@@ -1517,86 +2038,239 @@ export async function DELETE(
       `SELECT id, employee_id, status
        FROM handover_certificates
        WHERE id = ?
-       LIMIT 1`,
+       LIMIT 1
+       FOR UPDATE`,
       [id],
     );
 
     const certificate = rows[0];
 
     if (!certificate) {
+      await connection.rollback();
+      transactionStarted = false;
+
       return NextResponse.json(
         { error: "Handover Certificate not found." },
         { status: 404 },
       );
     }
 
+    // Employees can delete only their own certificates.
     if (
       access.role === "auditor" &&
       String(certificate.employee_id) !== access.employeeId
     ) {
+      await connection.rollback();
+      transactionStarted = false;
+
       return NextResponse.json(
         {
-          error:
-            "You cannot delete another employee's handover certificate.",
+          error: "You cannot delete another employee's Handover Certificate.",
         },
         { status: 403 },
       );
     }
 
-    if (
-      String(certificate.status).toUpperCase() !== "DRAFT"
-    ) {
+    // Only drafts can be deleted.
+    if (String(certificate.status).toUpperCase() !== "DRAFT") {
+      await connection.rollback();
+      transactionStarted = false;
+
       return NextResponse.json(
         {
-          error:
-            "Only draft handover certificates can be deleted.",
+          error: "Only draft Handover Certificates can be deleted.",
         },
         { status: 403 },
       );
     }
 
-    const [result] =
-      await db.execute<ResultSetHeader>(
-        `DELETE FROM handover_certificates
-         WHERE id = ?
-           AND UPPER(status) = 'DRAFT'
-           AND (
-             ? = 1
-             OR employee_id = ?
-           )`,
-        [
-          id,
-          access.role === "admin" ? 1 : 0,
-          access.role === "auditor"
-            ? access.employeeId
-            : "",
-        ],
-      );
+    // Get all locally stored evidence files attached to this certificate.
+    const [files] = await connection.execute<AttachedFileRow[]>(
+      `SELECT id, storage_name
+       FROM report_files
+       WHERE report_type = 'handover'
+         AND report_id = ?
+         AND status = 'ATTACHED'
+       FOR UPDATE`,
+      [id],
+    );
 
-    if (result.affectedRows === 0) {
+    console.log(
+      `[Handover Certificate] Deleting certificate ${id}. Found ${files.length} attached evidence file(s).`,
+    );
+
+    // Delete the certificate inside the transaction.
+    const whereClause =
+      access.role === "admin"
+        ? "id = ? AND UPPER(status) = 'DRAFT'"
+        : "id = ? AND employee_id = ? AND UPPER(status) = 'DRAFT'";
+
+    const queryParams =
+      access.role === "admin" ? [id] : [id, access.employeeId];
+
+    const [deleteResult] = await connection.execute<ResultSetHeader>(
+      `DELETE FROM handover_certificates
+       WHERE ${whereClause}`,
+      queryParams,
+    );
+
+    if (deleteResult.affectedRows === 0) {
+      await connection.rollback();
+      transactionStarted = false;
+
       return NextResponse.json(
         {
-          error:
-            "Draft handover certificate could not be deleted.",
+          error: "Draft Handover Certificate could not be deleted.",
         },
-        { status: 409 },
+        { status: 403 },
       );
     }
+
+    await connection.commit();
+    transactionStarted = false;
+
+    console.log(
+      `[Handover Certificate] Certificate ${id} deleted from database successfully.`,
+    );
+
+    // Release the database connection before filesystem cleanup.
+    connection.release();
+    connection = undefined;
+
+    // Delete physical files first, then their metadata.
+    let deletedFiles = 0;
+    let cleanupPending = 0;
+
+    const uploadDir = process.env.UPLOAD_DIR;
+
+    if (!uploadDir || !path.isAbsolute(uploadDir)) {
+      console.error(
+        "[Handover Certificate] UPLOAD_DIR is missing or is not an absolute path.",
+      );
+
+      cleanupPending = files.length;
+
+      for (const file of files) {
+        console.error(
+          `[Handover Certificate] Cleanup pending: ${file.original_name ?? file.storage_name} (ID: ${file.id}).`,
+        );
+      }
+    } else {
+      const resolvedUploadDir = path.resolve(uploadDir);
+
+      for (const file of files) {
+        const fileName = file.storage_name;
+
+        console.log(
+          `[Handover Certificate] Processing file: ${fileName} (ID: ${file.id}).`,
+        );
+
+        try {
+          const filePath = path.resolve(
+            resolvedUploadDir,
+            fileName,
+          );
+
+          // Only allow files directly inside UPLOAD_DIR.
+          if (path.dirname(filePath) !== resolvedUploadDir) {
+            throw new Error(
+              `Invalid storage path for report file ${file.id}`,
+            );
+          }
+
+          let physicalFileDeleted = false;
+
+          try {
+            await unlink(filePath);
+            physicalFileDeleted = true;
+
+            console.log(
+              `[Handover Certificate] Physical file deleted: ${fileName}.`,
+            );
+          } catch (error) {
+            const isMissingFile =
+              error instanceof Error &&
+              (error as NodeJS.ErrnoException).code === "ENOENT";
+
+            // A missing physical file is already effectively deleted.
+            if (!isMissingFile) {
+              throw error;
+            }
+
+            console.warn(
+              `[Handover Certificate] Physical file already missing: ${fileName}. Removing metadata.`,
+            );
+          }
+
+          // Remove metadata only after the physical file is gone.
+          const [metadataResult] = await db.execute<ResultSetHeader>(
+            `DELETE FROM report_files
+             WHERE id = ?
+               AND report_type = 'handover'
+               AND report_id = ?
+               AND status = 'ATTACHED'`,
+            [file.id, id],
+          );
+
+          if (metadataResult.affectedRows > 0) {
+            deletedFiles++;
+
+            console.log(
+              `[Handover Certificate] Metadata deleted for: ${fileName}.`,
+            );
+          } else {
+            cleanupPending++;
+
+            console.warn(
+              `[Handover Certificate] Metadata row was not deleted for: ${fileName}.`,
+            );
+          }
+
+          if (!physicalFileDeleted) {
+            console.log(
+              `[Handover Certificate] Missing physical file handled successfully: ${fileName}.`,
+            );
+          }
+        } catch (error) {
+          cleanupPending++;
+
+          console.error(
+            `[Handover Certificate] Failed to clean up file: ${fileName} (ID: ${file.id}).`,
+            error,
+          );
+        }
+      }
+    }
+
+    console.log(
+      `[Handover Certificate] Cleanup completed for ${id}. Metadata rows deleted: ${deletedFiles}, pending cleanup: ${cleanupPending}.`,
+    );
 
     return NextResponse.json({
       success: true,
-      message:
-        "Draft handover certificate deleted successfully.",
+      message: "Draft Handover Certificate deleted successfully.",
+      deletedFiles,
+      cleanupPending,
     });
   } catch (error) {
-    console.error(
-      "Delete handover certificate error:",
-      error,
-    );
+    if (connection && transactionStarted) {
+      try {
+        await connection.rollback();
+      } catch (rollbackError) {
+        console.error(
+          "Handover Certificate delete rollback error:",
+          rollbackError,
+        );
+      }
+    }
+
+    console.error("Delete Handover Certificate error:", error);
 
     return NextResponse.json(
-      { error: "Failed to delete handover certificate." },
+      { error: "Failed to delete Handover Certificate." },
       { status: 500 },
     );
+  } finally {
+    connection?.release();
   }
 }

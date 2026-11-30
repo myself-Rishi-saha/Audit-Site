@@ -1,5 +1,3 @@
-
-
 // import { NextResponse } from "next/server";
 // import { v2 as cloudinary } from "cloudinary";
 
@@ -100,7 +98,8 @@ import { getDatabase } from "@/lib/db";
 export const runtime = "nodejs";
 
 // Maximum upload size: 25 MB
-const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_IMAGE_SIZE = 25 * 1024 * 1024;
+const MAX_VIDEO_SIZE = 100 * 1024 * 1024;
 
 // Only these MIME types are accepted.
 const ALLOWED_FILES: Record<
@@ -128,11 +127,11 @@ const REPORT_TYPES = {
     type: "service",
     permission: "can_access_service_report",
   },
-DAR: {
-  table: "daily_accent_reports",
-  type: "daily_accent",
-  permission: "can_access_daily_accent_report",
-},
+  DAR: {
+    table: "daily_accent_reports",
+    type: "daily_accent",
+    permission: "can_access_daily_accent_report",
+  },
   HOC: {
     table: "handover_certificates",
     type: "handover",
@@ -182,13 +181,9 @@ async function verifyToken(token: string) {
     throw new Error("AUTH_SECRET is not configured.");
   }
 
-  const { payload } = await jwtVerify(
-    token,
-    new TextEncoder().encode(secret),
-    {
-      algorithms: ["HS256"],
-    }
-  );
+  const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
+    algorithms: ["HS256"],
+  });
 
   return payload;
 }
@@ -240,7 +235,7 @@ async function getAuthContext(req: Request): Promise<AuthContext | null> {
        FROM employees
        WHERE id = ?
        LIMIT 1`,
-      [payload.id]
+      [payload.id],
     );
 
     const employee = rows[0];
@@ -257,8 +252,7 @@ async function getAuthContext(req: Request): Promise<AuthContext | null> {
       role: "auditor",
       id: String(employee.id),
       permissions: {
-        can_access_audit:
-          Number(employee.can_access_audit) === 1,
+        can_access_audit: Number(employee.can_access_audit) === 1,
         can_access_service_report:
           Number(employee.can_access_service_report) === 1,
         can_access_daily_accent_report:
@@ -285,7 +279,7 @@ function getReportConfig(reportId: string) {
 
 async function verifyUploadPermission(
   auth: AuthContext,
-  reportId: string
+  reportId: string,
 ): Promise<boolean> {
   const db = getDatabase();
 
@@ -305,10 +299,7 @@ async function verifyUploadPermission(
     return false;
   }
 
-  if (
-    auth.role === "auditor" &&
-    !auth.permissions[config.permission]
-  ) {
+  if (auth.role === "auditor" && !auth.permissions[config.permission]) {
     return false;
   }
 
@@ -317,7 +308,7 @@ async function verifyUploadPermission(
      FROM ${config.table}
      WHERE id = ?
      LIMIT 1`,
-    [reportId]
+    [reportId],
   );
 
   const report = rows[0];
@@ -333,10 +324,7 @@ async function verifyUploadPermission(
   }
 
   // Employees can upload only to their own reports.
-  if (
-    auth.role === "auditor" &&
-    String(report.employee_id) !== auth.id
-  ) {
+  if (auth.role === "auditor" && String(report.employee_id) !== auth.id) {
     return false;
   }
 
@@ -353,7 +341,7 @@ export async function POST(req: Request) {
     if (!auth) {
       return NextResponse.json(
         { error: "Unauthorized. Please log in again." },
-        { status: 401 }
+        { status: 401 },
       );
     }
 
@@ -365,16 +353,13 @@ export async function POST(req: Request) {
     const requestedType = String(form.get("type") || "image");
 
     if (!(file instanceof File)) {
-      return NextResponse.json(
-        { error: "File required." },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "File required." }, { status: 400 });
     }
 
     if (!reportId || reportId.length > 100) {
       return NextResponse.json(
         { error: "Invalid report ID." },
-        { status: 400 }
+        { status: 400 },
       );
     }
 
@@ -388,23 +373,36 @@ export async function POST(req: Request) {
     ) {
       return NextResponse.json(
         { error: "Invalid file type." },
-        { status: 400 }
+        { status: 400 },
       );
     }
+    const maxFileSize =
+      normalizedRequestedType === "video" ? MAX_VIDEO_SIZE : MAX_IMAGE_SIZE;
 
-    if (file.size <= 0 || file.size > MAX_FILE_SIZE) {
+    if (file.size <= 0 || file.size > maxFileSize) {
       return NextResponse.json(
-        { error: "File must be between 1 byte and 25 MB." },
-        { status: 400 }
+        {
+          error:
+            normalizedRequestedType === "video"
+              ? "Video must be between 1 byte and 100 MB."
+              : "Image must be between 1 byte and 25 MB.",
+        },
+        { status: 400 },
       );
     }
+    // if (file.size <= 0 || file.size > MAX_FILE_SIZE) {
+    //   return NextResponse.json(
+    //     { error: "File must be between 1 byte and 25 MB." },
+    //     { status: 400 }
+    //   );
+    // }
 
     const fileConfig = ALLOWED_FILES[file.type];
 
     if (!fileConfig || fileConfig.type !== normalizedRequestedType) {
       return NextResponse.json(
         { error: "This file format is not supported." },
-        { status: 415 }
+        { status: 415 },
       );
     }
 
@@ -417,7 +415,7 @@ export async function POST(req: Request) {
           error:
             "You cannot upload evidence to this report. Check report ownership, permissions and status.",
         },
-        { status: 403 }
+        { status: 403 },
       );
     }
 
@@ -426,7 +424,7 @@ export async function POST(req: Request) {
 
     if (!uploadDir || !path.isAbsolute(uploadDir)) {
       throw new Error(
-        "UPLOAD_DIR must be configured as an absolute directory path."
+        "UPLOAD_DIR must be configured as an absolute directory path.",
       );
     }
 
@@ -481,7 +479,7 @@ export async function POST(req: Request) {
         file.name.slice(0, 255),
         file.type,
         buffer.length,
-      ]
+      ],
     );
 
     // 8. Preserve the response shape expected by CameraCapture.
@@ -509,7 +507,7 @@ export async function POST(req: Request) {
       {
         error: "Failed to upload file.",
       },
-      { status: 500 }
+      { status: 500 },
     );
   }
 }

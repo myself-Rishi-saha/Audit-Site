@@ -1288,6 +1288,7 @@ function normalizeFormData(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+
 function normalizeEvidence(value: unknown): EvidenceByField {
   const result: EvidenceByField = {};
 
@@ -1303,11 +1304,13 @@ function normalizeEvidence(value: unknown): EvidenceByField {
       }
 
       const fieldId = item.fieldId;
-
       result[fieldId] ??= [];
 
       result[fieldId].push({
-        id: item.id || `${fieldId}-${result[fieldId].length}`,
+        id:
+          typeof item.id === "string" && item.id.trim()
+            ? item.id
+            : `${fieldId}-evidence-${result[fieldId].length}`,
         url: item.url,
         type: item.type || "photo",
         fileName: item.fileName,
@@ -1326,19 +1329,96 @@ function normalizeEvidence(value: unknown): EvidenceByField {
   for (const [fieldId, items] of Object.entries(value)) {
     if (!Array.isArray(items)) continue;
 
-    result[fieldId] = items.filter(
-      (item): item is EvidenceItem =>
-        Boolean(
+    const usedIds = new Set<string>();
+
+    result[fieldId] = items
+      .filter(
+        (item) =>
           item &&
-            typeof item === "object" &&
-            "url" in item &&
-            typeof item.url === "string",
-        ),
-    );
+          typeof item === "object" &&
+          "url" in item &&
+          typeof item.url === "string",
+      )
+      .map((item, index) => {
+        const evidenceItem = item as Partial<EvidenceItem>;
+
+        let id =
+          typeof evidenceItem.id === "string" &&
+          evidenceItem.id.trim()
+            ? evidenceItem.id
+            : `${fieldId}-evidence-${index}`;
+
+        // Protect against duplicate IDs within the same field.
+        if (usedIds.has(id)) {
+          id = `${id}-${index}`;
+        }
+
+        usedIds.add(id);
+
+        return {
+          id,
+          url: evidenceItem.url!,
+          type: evidenceItem.type || "photo",
+          fileName: evidenceItem.fileName,
+          capturedAt: evidenceItem.capturedAt,
+        };
+      });
   }
 
   return result;
 }
+
+// function normalizeEvidence(value: unknown): EvidenceByField {
+//   const result: EvidenceByField = {};
+
+//   // Convert the previous flat-array structure.
+//   if (Array.isArray(value)) {
+//     for (const item of value as LegacyEvidenceItem[]) {
+//       if (
+//         !item ||
+//         typeof item.fieldId !== "string" ||
+//         typeof item.url !== "string"
+//       ) {
+//         continue;
+//       }
+
+//       const fieldId = item.fieldId;
+
+//       result[fieldId] ??= [];
+
+//       result[fieldId].push({
+//         id: item.id || `${fieldId}-${result[fieldId].length}`,
+//         url: item.url,
+//         type: item.type || "photo",
+//         fileName: item.fileName,
+//         capturedAt: item.capturedAt,
+//       });
+//     }
+
+//     return result;
+//   }
+
+//   if (!value || typeof value !== "object") {
+//     return result;
+//   }
+
+//   // Preserve the new field-keyed structure.
+//   for (const [fieldId, items] of Object.entries(value)) {
+//     if (!Array.isArray(items)) continue;
+
+//     result[fieldId] = items.filter(
+//       (item): item is EvidenceItem =>
+//         Boolean(
+//           item &&
+//             typeof item === "object" &&
+//             "url" in item &&
+//             typeof item.url === "string",
+//         ),
+//     );
+//   }
+
+//   return result;
+// }
 
 function normalizeSignatures(value: unknown): SignaturesByField {
   const result: SignaturesByField = {};

@@ -57,13 +57,21 @@ function collectFileIds(value: unknown, ids: Set<string>): void {
     collectFileIds(child, ids);
   }
 }
+export function collectLocalEvidenceFileIds(
+  value: unknown,
+): Set<string> {
+  const ids = new Set<string>();
+  collectFileIds(value, ids);
+  return ids;
+}
 
 export async function attachEvidenceFiles(
   connection: PoolConnection,
   options: AttachEvidenceOptions,
 ): Promise<void> {
-  const ids = new Set<string>();
-  collectFileIds(options.evidence, ids);
+  // const ids = new Set<string>();
+  // collectFileIds(options.evidence, ids);
+  const ids = collectLocalEvidenceFileIds(options.evidence);
 
   if (ids.size === 0) return;
 
