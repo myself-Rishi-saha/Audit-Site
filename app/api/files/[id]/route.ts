@@ -293,7 +293,7 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { jwtVerify, SignJWT } from "jose";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, stat, open } from "node:fs/promises";
 import path from "node:path";
 import type { RowDataPacket } from "mysql2/promise";
 
@@ -760,6 +760,15 @@ export async function GET(request: Request, { params }: RouteContext) {
 
     const fileInfo = await stat(filePath);
     const fileSize = fileInfo.size;
+    if (fileSize === 0) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          "Accept-Ranges": "bytes",
+          "Content-Range": "bytes */0",
+        },
+      });
+    }
 
     const safeMimeType = /^[\w.+-]+\/[\w.+-]+$/.test(file.mime_type)
       ? file.mime_type
@@ -782,7 +791,21 @@ export async function GET(request: Request, { params }: RouteContext) {
     // ========================================
 
     if (range) {
-      const match = range.match(/bytes=(\d*)-(\d*)/);
+      // const match = range.match(/bytes=(\d*)-(\d*)/);
+      const match = range.match(/^bytes=(\d*)-(\d*)$/);
+      if (
+        !match ||
+        (!match[1] && !match[2]) ||
+        (match[1] === "" && Number(match[2]) === 0)
+      ) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            ...commonHeaders,
+            "Content-Range": `bytes */${fileSize}`,
+          },
+        });
+      }
 
       if (!match) {
         return new Response(null, {
@@ -825,8 +848,30 @@ export async function GET(request: Request, { params }: RouteContext) {
 
       end = Math.min(end, fileSize - 1);
 
-      const buffer = await readFile(filePath);
-      const chunk = buffer.subarray(start, end + 1);
+      // const buffer = await readFile(filePath);
+      // const chunk = buffer.subarray(start, end + 1);
+      const fileHandle = await open(filePath, "r");
+
+      let chunk: Buffer;
+
+      try {
+        const requestedLength = end - start + 1;
+
+        chunk = Buffer.allocUnsafe(requestedLength);
+
+        const { bytesRead } = await fileHandle.read(
+          chunk,
+          0,
+          requestedLength,
+          start,
+        );
+
+        if (bytesRead !== requestedLength) {
+          throw new Error("Could not read the requested file range.");
+        }
+      } finally {
+        await fileHandle.close();
+      }
 
       return new Response(new Uint8Array(chunk), {
         status: 206,
