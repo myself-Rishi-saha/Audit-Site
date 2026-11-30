@@ -400,7 +400,13 @@ export async function POST(request: Request, { params }: RouteContext) {
 export async function GET(request: Request, { params }: RouteContext) {
   try {
     const { id } = await params;
-
+        // DIAGNOSTIC: Check whether Hostinger forwards the Range header.
+    console.log("[INCOMING FILE REQUEST]", {
+      fileId: id,
+      range: request.headers.get("range"),
+      userAgent: request.headers.get("user-agent"),
+      method: request.method,
+    });
     if (!validFileId(id)) {
       return NextResponse.json({ error: "Invalid file ID." }, { status: 400 });
     }
