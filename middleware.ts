@@ -41,7 +41,7 @@ export async function middleware(request: NextRequest) {
         token,
         getAuthSecret(),
       );
-      console.log("Employee session payload:", payload);
+      // console.log("Employee session payload:", payload);
       // Must be an admin session
       if (
         payload.id !== "ADMIN" ||
@@ -84,7 +84,7 @@ export async function middleware(request: NextRequest) {
       );
 
       // Must be an employee session
-      console.log("Employee session payload:", payload);
+      // console.log("Employee session payload:", payload);
       if (payload.role !== "auditor") {
         throw new Error("Invalid employee session");
       }

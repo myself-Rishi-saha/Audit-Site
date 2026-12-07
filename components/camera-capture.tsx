@@ -151,7 +151,7 @@ export function CameraCapture({
           setCameraReady(true);
           setLoading(false);
 
-          console.log("Camera ready");
+          // console.log("Camera ready");
         } catch (err) {
           console.error("VIDEO PLAY ERROR:", err);
 
@@ -539,12 +539,12 @@ export function CameraCapture({
 
           stopCamera();
 
-          console.log("Video recorded:", {
-            sizeMB: (capturedBlob.size / (1024 * 1024)).toFixed(2),
-            durationLimitReached: durationLimitReachedRef.current,
-            sizeLimitReached: sizeLimitReachedRef.current,
-            mimeType: capturedBlob.type,
-          });
+          // console.log("Video recorded:", {
+          //   sizeMB: (capturedBlob.size / (1024 * 1024)).toFixed(2),
+          //   durationLimitReached: durationLimitReachedRef.current,
+          //   sizeLimitReached: sizeLimitReachedRef.current,
+          //   mimeType: capturedBlob.type,
+          // });
         };
 
         // Emit chunks every second for size monitoring.
@@ -574,7 +574,7 @@ export function CameraCapture({
           }
         }, MAX_RECORDING_DURATION_MS);
 
-        console.log("Recording started");
+        // console.log("Recording started");
       } catch (err) {
         console.error("RECORDING ERROR:", err);
 
@@ -605,7 +605,7 @@ export function CameraCapture({
 
         recorderRef.current?.stop();
 
-        console.log("Recording stopped");
+        // console.log("Recording stopped");
       } catch (err) {
         console.error("STOP RECORDING ERROR:", err);
 
@@ -760,13 +760,13 @@ export function CameraCapture({
       formData.append("reportId", reportId);
       formData.append("type", isPhoto ? "image" : "video");
 
-      console.log("Uploading media:", {
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        reportId,
-        mode,
-      });
+      // console.log("Uploading media:", {
+      //   name: file.name,
+      //   type: file.type,
+      //   size: file.size,
+      //   reportId,
+      //   mode,
+      // });
 
       const response = await fetch("/api/upload", {
         method: "POST",
